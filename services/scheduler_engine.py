@@ -1,174 +1,191 @@
 # FILE: services/scheduler_engine.py
-# ---------------------------------
-import pulp
-from datetime import datetime, timedelta
-from sqlalchemy.orm import Session
-from typing import List
+# ----------------------------------
+"""
+Scheduler Engine using PuLP optimization.
+If PuLP cannot find a feasible solution, fallback greedy scheduler is used.
 
-# Imports use your exact filenames / class names (do NOT change)
-from models.teacher import Teacher
+Exports:
+    run_scheduler(db: Session) -> dict
+"""
+
+import logging
+from sqlalchemy.orm import Session
+from pulp import (
+    LpProblem,
+    LpVariable,
+    LpMinimize,
+    PULP_CBC_CMD,
+    LpStatus,
+    lpSum,
+)
+
 from models.section import Section
 from models.subject import Subject
-from models.leave_log import LeaveLog
+from models.teacher import Teacher
 from models.timetable import Timetable
 
-# Config - tweak slots/days to match your college
-DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
-SLOTS = ["9-10", "10-11", "11-12", "1-2", "2-3", "3-4"]  # 6 slots/day
-DEFAULT_WEEKLY_HOURS = 3
-DEFAULT_MAX_LOAD_PER_DAY = 4
+# ✅ Fallback scheduler import
+from services.fallbac_handler import run_fallback_scheduler
 
-def _teacher_on_leave(db: Session, teacher_id: int, week_start_date: datetime) -> bool:
-    week_end_date = week_start_date + timedelta(days=6)
-    leaves = db.query(LeaveLog).filter(
-        LeaveLog.teacher_id == teacher_id,
-        LeaveLog.end_date >= week_start_date.date(),
-        LeaveLog.start_date <= week_end_date.date()
-    ).all()
-    return len(leaves) > 0
+logger = logging.getLogger(__name__)
 
-def generate_timetable(db: Session, week_start: datetime):
+
+def run_scheduler(db: Session):
     """
-    Generate weekly timetable and save into Timetable table.
-    Expects your models exactly as named in the project.
+    Main scheduler using PuLP optimization.
+    Returns:
+        dict {
+            "status": "success" | "fallback",
+            "method": "pulp" | "greedy",
+            "details": optional (timetable map if fallback)
+        }
     """
+    try:
+        # --------------------------
+        # Fetch data from DB
+        # --------------------------
+        sections = db.query(Section).all()
+        subjects = db.query(Subject).all()
+        teachers = db.query(Teacher).all()
 
-    # load data from DB
-    teachers: List[Teacher] = db.query(Teacher).all()
-    sections: List[Section] = db.query(Section).all()
-    subjects: List[Subject] = db.query(Subject).all()
+        if not sections or not subjects or not teachers:
+            raise RuntimeError("Insufficient data to build timetable")
 
-    # subject weekly requirements (fallback to default)
-    subj_weekly_hours = {}
-    for subj in subjects:
-        weekly = getattr(subj, "weekly_hours", None)
-        subj_weekly_hours[subj.id] = int(weekly) if weekly else DEFAULT_WEEKLY_HOURS
+        # Example: define time slots
+        days = ["Mon", "Tue", "Wed", "Thu", "Fri"]
+        slots = ["9-10", "10-11", "11-12", "1-2", "2-3", "3-4"]
 
-    # filter out teachers on leave that week
-    available_teachers = [t for t in teachers if not _teacher_on_leave(db, t.id, week_start)]
+        # --------------------------
+        # Build optimization problem
+        # --------------------------
+        problem = LpProblem("TimetableScheduler", LpMinimize)
 
-    # teacher qualification mapping (if Teacher.subject_id present, restrict; else allow all)
-    teacher_can_teach = {}
-    subj_ids = {s.id for s in subjects}
-    for t in available_teachers:
-        primary = getattr(t, "subject_id", None)
-        if primary:
-            teacher_can_teach[t.id] = {primary}
-        else:
-            teacher_can_teach[t.id] = set(subj_ids)
-
-    T = [t.id for t in available_teachers]
-    S = [s.id for s in sections]
-    Subj = [u.id for u in subjects]
-    Days = DAYS
-    Slots = SLOTS
-
-    # Build keys for decision variables
-    keys = []
-    for sec in S:
-        for subj in Subj:
-            for d in Days:
-                for slot in Slots:
-                    for t in T:
-                        keys.append((sec, subj, d, slot, t))
-
-    prob = pulp.LpProblem("TimetableOptimizer", pulp.LpMaximize)
-
-    # create variables with deterministic names
-    var_map = {}
-    for sec, subj, d, slot, t in keys:
-        name = f"x_s{sec}_subj{subj}_d{d}_slot{slot.replace('-', '_')}_t{t}"
-        var_map[(sec, subj, d, slot, t)] = pulp.LpVariable(name, cat="Binary")
-
-    # ---------- CONSTRAINTS ----------
-
-    # 1) Each section has at most one class per day-slot
-    for sec in S:
-        for d in Days:
-            for slot in Slots:
-                prob += pulp.lpSum([var_map[(sec, subj, d, slot, t)] for subj in Subj for t in T]) <= 1, \
-                        f"sec_{sec}_single_{d}_{slot}"
-
-    # 2) Teacher can't be in two places at the same time
-    for t in T:
-        for d in Days:
-            for slot in Slots:
-                prob += pulp.lpSum([var_map[(sec, subj, d, slot, t)] for sec in S for subj in Subj]) <= 1, \
-                        f"teach_{t}_single_{d}_{slot}"
-
-    # 3) Teacher daily max load
-    for t_obj in available_teachers:
-        t = t_obj.id
-        max_per_day = getattr(t_obj, "max_load_per_day", None) or DEFAULT_MAX_LOAD_PER_DAY
-        for d in Days:
-            prob += pulp.lpSum([var_map[(sec, subj, d, slot, t)]
-                                for sec in S for subj in Subj for slot in Slots]) <= max_per_day, \
-                    f"teach_{t}_maxday_{d}"
-
-    # 4) Teacher qualification constraint
-    for key in list(var_map.keys()):
-        sec, subj, d, slot, t = key
-        if subj not in teacher_can_teach.get(t, set()):
-            prob += var_map[key] == 0, f"qual_sec{sec}_subj{subj}_t{t}_{d}_{slot}"
-
-    # 5) Subject weekly coverage per section
-    # Policy used: subject required for a section if subject.department_id == section.department_id
-    for sec_obj in sections:
-        sec = sec_obj.id
-        sec_dept = getattr(sec_obj, "department_id", None)
-        for subj_obj in subjects:
-            subj = subj_obj.id
-            subj_dept = getattr(subj_obj, "department_id", None)
-            require = False
-            if subj_dept and sec_dept and subj_dept == sec_dept:
-                require = True
-            if getattr(subj_obj, "is_common", False):
-                require = True
-
-            if require:
-                needed = subj_weekly_hours.get(subj, DEFAULT_WEEKLY_HOURS)
-                prob += pulp.lpSum([var_map[(sec, subj, d, slot, t)]
-                                    for d in Days for slot in Slots for t in T]) == needed, \
-                        f"coverage_sec{sec}_subj{subj}"
-
-    # OBJECTIVE: maximize total scheduled classes (coverage). You can change to balance teacher load later.
-    prob += pulp.lpSum([v for v in var_map.values()]), "Maximize_coverage"
-
-    # Solve quietly
-    prob.solve(pulp.PULP_CBC_CMD(msg=False))
-
-    # Clear existing timetable entries (simple approach: delete all then reinsert)
-    # If you DON'T want full deletion, replace this with selective delete logic matching your data model.
-    db.query(Timetable).delete()
-    db.commit()
-
-    created = 0
-    for key, var in var_map.items():
-        val = None
-        try:
-            val = var.value()
-        except Exception:
-            val = 0
-        if val and float(val) > 0.5:
-            sec, subj, d, slot, t = key
-            start_str, end_str = slot.split("-")
-            entry = Timetable(
-                section_id=sec,
-                subject_id=subj,
-                teacher_id=t,
-                day_of_week=d,
-                start_time=start_str,
-                end_time=end_str
+        # Decision vars: x[section][subject][teacher][day][slot]
+        x = {
+            (sec.id, subj.id, teacher.id, d, s): LpVariable(
+                f"x_{sec.id}_{subj.id}_{teacher.id}_{d}_{s}", 0, 1, cat="Binary"
             )
-            db.add(entry)
-            created += 1
+            for sec in sections
+            for subj in subjects
+            for teacher in teachers
+            for d in days
+            for s in slots
+        }
 
-    db.commit()
+        # --------------------------
+        # Objective: minimize teacher load imbalance (example)
+        # --------------------------
+        problem += lpSum(x.values()), "MinimizeImbalance"
 
-    return {
-        "status": "ok",
-        "created_entries": created,
-        "sections": len(S),
-        "days": len(Days),
-        "slots_per_day": len(Slots)
-    }
+        # --------------------------
+        # Constraints
+        # --------------------------
+
+        # 1️⃣ Each section must get each subject exactly required_hours/week
+        for sec in sections:
+            for subj in subjects:
+                required_hours = subj.weekly_hours or 2  # fallback default
+                problem += (
+                    lpSum(
+                        x[(sec.id, subj.id, teacher.id, d, s)]
+                        for teacher in teachers
+                        for d in days
+                        for s in slots
+                    )
+                    == required_hours
+                ), f"Section_{sec.id}_Subject_{subj.id}_Hours"
+
+        # 2️⃣ A teacher cannot teach 2 sections at the same time
+        for teacher in teachers:
+            for d in days:
+                for s in slots:
+                    problem += (
+                        lpSum(
+                            x[(sec.id, subj.id, teacher.id, d, s)]
+                            for sec in sections
+                            for subj in subjects
+                        )
+                        <= 1
+                    ), f"Teacher_{teacher.id}_{d}_{s}_NoDoubleBooking"
+
+        # 3️⃣ Each section can only have 1 subject per time slot
+        for sec in sections:
+            for d in days:
+                for s in slots:
+                    problem += (
+                        lpSum(
+                            x[(sec.id, subj.id, teacher.id, d, s)]
+                            for subj in subjects
+                            for teacher in teachers
+                        )
+                        <= 1
+                    ), f"Section_{sec.id}_{d}_{s}_OneClassAtATime"
+
+        # (Optional future) 4️⃣ Teacher max load/week
+        for teacher in teachers:
+            max_load = teacher.max_hours or 20
+            problem += (
+                lpSum(
+                    x[(sec.id, subj.id, teacher.id, d, s)]
+                    for sec in sections
+                    for subj in subjects
+                    for d in days
+                    for s in slots
+                )
+                <= max_load
+            ), f"Teacher_{teacher.id}_MaxLoad"
+
+        # --------------------------
+        # Solve with PuLP
+        # --------------------------
+        status = problem.solve(PULP_CBC_CMD(msg=0))
+        logger.info(f"PuLP solver status: {LpStatus[status]}")
+
+        if LpStatus[status] != "Optimal":
+            raise RuntimeError("No feasible solution found by PuLP")
+
+        # --------------------------
+        # Store solution in DB
+        # --------------------------
+        db.query(Timetable).delete()  # clear old timetable
+
+        for sec in sections:
+            for subj in subjects:
+                for teacher in teachers:
+                    for d in days:
+                        for s in slots:
+                            if (
+                                x[(sec.id, subj.id, teacher.id, d, s)].value()
+                                and x[(sec.id, subj.id, teacher.id, d, s)].value() == 1
+                            ):
+                                entry = Timetable(
+                                    section_id=sec.id,
+                                    subject_id=subj.id,
+                                    teacher_id=teacher.id,
+                                    day=d,
+                                    slot=s,
+                                )
+                                db.add(entry)
+
+        db.commit()
+
+        logger.info("✅ PuLP scheduler successfully generated timetable")
+
+        return {
+            "status": "success",
+            "method": "pulp",
+        }
+
+    except Exception as e:
+        # --------------------------
+        # Fallback to greedy scheduler
+        # --------------------------
+        logger.error(f"PuLP scheduler failed: {str(e)}")
+        logger.warning("⚠️ Switching to fallback greedy scheduler")
+
+        fallback_result = run_fallback_scheduler(db)
+        return {
+            "status": "fallback",
+            "method": "greedy",
+            "details": fallback_result,
+        }
