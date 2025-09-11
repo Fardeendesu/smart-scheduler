@@ -1,6 +1,6 @@
 from .leave_log import LeaveLog, LeaveStatus
 from .section import Section
-from .student import student
+from .student import Student
 from .subject import Subject
 from .teacher import Teacher
 from .timetable import Timetable
