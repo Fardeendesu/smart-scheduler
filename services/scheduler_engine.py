@@ -10,7 +10,7 @@ from models.teacher import Teacher
 from models.section import Section
 from models.subject import Subject
 from models.leave_log import LeaveLog
-from models.timetable_entry import TimetableEntry  # if your model is models.timetable, change this import
+from models.timetable import Timetable  # if your model is models.timetable, change this import
 
 # Config / defaults - tweak according to your college
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
@@ -181,3 +181,4 @@ def generate_timetable(db: Session, week_start: datetime):
         "created_entries": created,
         "total_possible": len(S) * len(Days) * len(Slots)
     }
+
