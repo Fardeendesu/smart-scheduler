@@ -1,0 +1,6 @@
+fastapi==0.95.2
+uvicorn[standard]==0.22.0
+SQLAlchemy==2.0.19
+pydantic==1.10.12
+psycopg2-binary==2.9.6       # PostgreSQL driver, remove if you use SQLite
+python-dotenv==1.0.0         # For loading .env files (optional)
