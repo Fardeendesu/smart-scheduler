@@ -2,28 +2,24 @@
 # ---------------------------------
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
+from pydantic import BaseModel
 from datetime import datetime
 from typing import List
-from pydantic import BaseModel
 
 from database import get_db
 from services.scheduler_engine import generate_timetable
 from utils.auth_utils import decode_access_token
-from models.timetable_entry import TimetableEntry  # adjust if model name differs
+from models.timetable import Timetable
 
 router = APIRouter(prefix="/scheduler", tags=["Scheduler"])
 
 
 class GenerateRequest(BaseModel):
-    week_start_iso: str  # e.g. "2025-09-08" (Monday). If omitted, server's current week will be used.
-
+    week_start_iso: str  # e.g. "2025-09-08"
 
 @router.post("/generate")
 def run_scheduler(req: GenerateRequest, db: Session = Depends(get_db), token: dict = Depends(decode_access_token)):
-    """
-    Admin-only endpoint to generate timetable for the requested week.
-    """
-    if token["role"] != "admin":
+    if token.get("role") != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admin can run the scheduler")
 
     try:
@@ -37,11 +33,8 @@ def run_scheduler(req: GenerateRequest, db: Session = Depends(get_db), token: di
 
 @router.get("/entries/section/{section_id}", response_model=List[dict])
 def get_timetable_for_section(section_id: int, db: Session = Depends(get_db), token: dict = Depends(decode_access_token)):
-    """
-    Anyone logged in can view timetable for a section.
-    """
-    rows = db.query(TimetableEntry).filter(TimetableEntry.section_id == section_id).all()
-    # simple serializable format:
+    # anyone authenticated can read
+    rows = db.query(Timetable).filter(Timetable.section_id == section_id).all()
     out = []
     for r in rows:
         out.append({
