@@ -1,120 +1,116 @@
-# FILE: services/fallbac_handler.py
-# ---------------------------------
+# services/fallback_handler.py
+# ----------------------------------
 """
-Fallback handler for timetable scheduling.
-If PuLP optimization fails or returns infeasible solution,
-this service creates a basic greedy timetable to ensure classes are assigned.
+Fallback Handler: Provides backup scheduling logic when
+the main scheduler fails or substitutions are incomplete.
 
-Strategy:
-  1. Iterate through all sections and their subjects.
-  2. For each subject, assign an available teacher (loop through teachers).
-  3. If clash occurs, try next available teacher.
-  4. If no clash-free teacher is found, assign anyway (relaxed mode).
+Primary goals:
+1. Assign teachers to timetable slots that are unfilled.
+2. Ensure minimal conflicts (teacher not double-booked).
+3. Respect basic qualifications and availability.
+4. Return structured information for service_manager.
 """
 
-import logging
-from typing import List, Dict
 from sqlalchemy.orm import Session
-from models.section import Section
-from models.subject import Subject
+from utils.logger import get_logger
+from utils.notifier import send_notification
+
 from models.teacher import Teacher
 from models.timetable import Timetable
+from models.section import Section
+from models.subject import Subject
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
-def is_teacher_available(db: Session, teacher_id: int, day: str, slot: str) -> bool:
+def find_fallback_teacher(db: Session, section_id: int, subject_id: int, day_of_week: str, slot: str):
     """
-    Checks if a teacher is free in a given day+slot.
+    Find a teacher to fill an unassigned timetable slot.
+    Simplified logic:
+      - Teacher not already assigned at that slot
+      - Teacher matches subject if possible
+      - Least-loaded teacher preferred
+    Returns Teacher object or None.
     """
-    exists = db.query(Timetable).filter(
-        Timetable.teacher_id == teacher_id,
-        Timetable.day_of_week == day,
-        Timetable.start_time == slot.split("-")[0]
-    ).first()
-    return exists is None
-
-
-def greedy_schedule(db: Session, days: List[str] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
-                    slots: List[str] = ["9-10", "10-11", "11-12", "1-2", "2-3", "3-4"]) -> Dict:
-    """
-    Generate timetable using greedy approach (fallback).
-    Returns dictionary {section_id: [Timetable objects]}.
-    """
-
-    sections = db.query(Section).all()
     teachers = db.query(Teacher).all()
-    subjects = db.query(Subject).all()
+    available_teachers = []
 
-    timetable_map: Dict[int, List[Timetable]] = {}
+    for t in teachers:
+        # Check if teacher already has class at this day/slot
+        exists = db.query(Timetable).filter(
+            Timetable.teacher_id == t.id,
+            Timetable.day_of_week == day_of_week,
+            Timetable.start_time == slot.split("-")[0]
+        ).first()
+        if exists:
+            continue
+        # Basic qualification check
+        if getattr(t, "subject_id", None) == subject_id or getattr(t, "subject_id", None) is None:
+            available_teachers.append(t)
 
-    for section in sections:
-        timetable_map[section.id] = []
-        subj_list = db.query(Subject).filter(Subject.department_id == section.department_id).all()
+    if not available_teachers:
+        return None
 
-        day_index = 0
-        slot_index = 0
-
-        for subject in subj_list:
-            assigned = False
-
-            for teacher in teachers:
-                slot = slots[slot_index % len(slots)]
-                day = days[day_index % len(days)]
-
-                if is_teacher_available(db, teacher.id, day, slot):
-                    entry = Timetable(
-                        section_id=section.id,
-                        subject_id=subject.id,
-                        teacher_id=teacher.id,
-                        day_of_week=day,
-                        start_time=slot.split("-")[0],
-                        end_time=slot.split("-")[1]
-                    )
-                    db.add(entry)
-                    db.commit()
-                    db.refresh(entry)
-                    timetable_map[section.id].append(entry)
-
-                    logger.info(f"[Fallback] Assigned Teacher {teacher.id} to Subject {subject.id} "
-                                f"in Section {section.id} on {day} {slot}")
-
-                    assigned = True
-                    break
-
-            if not assigned:
-                # Relaxed mode — assign first teacher regardless of clash
-                teacher = teachers[0]
-                slot = slots[slot_index % len(slots)]
-                day = days[day_index % len(days)]
-
-                entry = Timetable(
-                    section_id=section.id,
-                    subject_id=subject.id,
-                    teacher_id=teacher.id,
-                    day_of_week=day,
-                    start_time=slot.split("-")[0],
-                    end_time=slot.split("-")[1]
-                )
-                db.add(entry)
-                db.commit()
-                db.refresh(entry)
-                timetable_map[section.id].append(entry)
-
-                logger.warning(f"[Fallback-Relaxed] Forced assignment: Teacher {teacher.id} "
-                               f"to Subject {subject.id} in Section {section.id} on {day} {slot}")
-
-            # update slot/day indices
-            slot_index += 1
-            if slot_index % len(slots) == 0:
-                day_index += 1
-
-    return timetable_map
+    # Pick teacher with least current assignments (simplest load balance)
+    available_teachers.sort(key=lambda x: len(x.timetables) if hasattr(x, "timetables") else 0)
+    return available_teachers[0]
 
 
-def run_fallback_scheduler(db: Session) -> Dict:
+def handle_fallback(db: Session) -> dict:
     """
-    Public entry point. Called when PuLP scheduler fails.
+    Top-level fallback logic:
+      - Fill timetable slots with missing teacher assignments
+      - Notify assigned teachers
+    Returns:
+        dict: {status, assigned, failed, notified_teachers}
     """
-    logger.warning("PuLP scheduler failed. Running fallback greedy scheduler.")
-    return greedy_schedule(db)
+    result = {
+        "status": "success",
+        "assigned": [],
+        "failed": [],
+        "notified_teachers": []
+    }
+
+    # Find timetable rows without a teacher
+    unassigned_rows = db.query(Timetable).filter(Timetable.teacher_id == None).all()
+
+    for row in unassigned_rows:
+        slot = f"{row.start_time}-{row.end_time}" if row.start_time and row.end_time else None
+        if not slot:
+            logger.warning("Timetable row %s has invalid slot", row.id)
+            result["failed"].append(row.id)
+            continue
+
+        fallback_teacher = find_fallback_teacher(db, row.section_id, row.subject_id, row.day_of_week, slot)
+        if fallback_teacher:
+            row.teacher_id = fallback_teacher.id
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            result["assigned"].append({"timetable_id": row.id, "teacher_id": fallback_teacher.id})
+            if fallback_teacher.email:
+                result["notified_teachers"].append(fallback_teacher.email)
+            logger.info("Fallback assigned teacher %s to row %s", fallback_teacher.id, row.id)
+        else:
+            result["failed"].append(row.id)
+            logger.warning("No fallback teacher found for timetable row %s", row.id)
+
+    # Notify teachers who were assigned via fallback
+    if result["notified_teachers"]:
+        send_notification(
+            message="You have been assigned to a timetable slot via fallback.",
+            recipients=result["notified_teachers"]
+        )
+
+    return result
+
+
+# -----------------------------
+# Optional Standalone Test
+# -----------------------------
+if __name__ == "__main__":
+    from utils.db import get_db
+    with get_db() as db:
+        output = handle_fallback(db)
+        import pprint
+        pprint.pprint(output)
