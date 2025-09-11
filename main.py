@@ -1,53 +1,24 @@
-# main.py
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import get_settings
-from database import init_db
+from routers.ui_router import router as ui_router
+from routers.timetable_router import router as timetable_router
 
-# Import routers (ensure __init__.py exists in routers/)
-from routers import (
-    timetable_router,
-    users_router,
-    teachers_router,
-    students_router,
-    predictions_router,
-)
+app = FastAPI(title="Goofy Gang Timetable App")
 
-# Load app settings
-settings = get_settings()
-
-# Initialize FastAPI app
-app = FastAPI(
-    title=settings.APP_NAME,
-    debug=settings.DEBUG,
-    version="1.0.0",
-    description="Backend API for scheduling, fallback handling, substitution logic, and predictions."
-)
-
-# Enable CORS
+# Allow frontend (JS) to call backend API
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.FRONTEND_URL],  # Secure origin from config
+    allow_origins=["*"],  # Allow all origins during dev
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Startup event (runs when app launches)
-@app.on_event("startup")
-def on_startup():
-    init_db()  # Create tables if not exists
-
-# Root route
-@app.get("/")
-def root():
-    return {"message": f"Welcome to {settings.APP_NAME}!"}
-
 # Include routers
-app.include_router(timetable_router.router, prefix="/api/timetable", tags=["Timetable"])
-app.include_router(users_router.router, prefix="/api/users", tags=["Users"])
-app.include_router(teachers_router.router, prefix="/api/teachers", tags=["Teachers"])
-app.include_router(students_router.router, prefix="/api/students", tags=["Students"])
-app.include_router(predictions_router.router, prefix="/api/predictions", tags=["Predictions"])
+app.include_router(ui_router, tags=["UI"])
+app.include_router(timetable_router, prefix="/api/timetable", tags=["Timetable"])
+
+@app.get("/health")
+async def health_check():
+    return {"status": "ok", "message": "Goofy Gang is live!"}

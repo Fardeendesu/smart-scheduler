@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Academic Timetable</title>
+  <style>
+    /* Your existing CSS */
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: linear-gradient(135deg, #ffffff 0%, #ffffff 100%); min-height: 100vh; padding: 0px; }
+    .container { max-width: 100%; margin: 0 auto; background: white; box-shadow: 0 20px 40px rgba(0,0,0,0.1); overflow: hidden; }
+    .header { background: linear-gradient(135deg, #2c3e50 0%, #34495e 100%); color: white; padding: 30px; text-align: center; }
+    .header h1 { font-size: 2.5rem; margin-bottom: 10px; font-weight: 300; }
+    .header p { font-size: 1.1rem; opacity: 0.9; }
+    .controls { padding: 20px 30px; background: #f8f9fa; border-bottom: 1px solid #e9ecef; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px; }
+    .section-switcher { display: flex; align-items: center; gap: 20px; }
+    .section-switcher button { background-color: #3498db; color: white; border: none; padding: 8px 18px; font-size: 1em; border-radius: 5px; cursor: pointer; transition: background-color 0.2s; }
+    .section-switcher button:hover { background-color: #2980b9; }
+    #current-section-name { font-size: 1.5em; font-weight: bold; color: #2c3e50; }
+
+    #print-btn {
+      background-color: #27ae60;
+      color: white;
+      border: none;
+      padding: 8px 18px;
+      font-size: 1em;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background-color 0.2s;
+    }
+    #print-btn:hover {
+      background-color: #229954;
+    }
+
+    .current-time { font-weight: 600; color: #2c3e50; font-size: 14px; }
+    .timetable-wrapper { padding: 20px; overflow-x: auto; }
+    .timetable { width: 100%; border-collapse: collapse; min-width: 900px; background: white; border-radius: 10px; overflow: hidden; box-shadow: 0 5px 15px rgba(0,0,0,0.08); }
+    .timetable th { background: linear-gradient(135deg, #3498db 0%, #2980b9 100%); color: white; padding: 15px 10px; text-align: center; font-weight: 600; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .timetable td { padding: 0; border: 1px solid #e9ecef; text-align: center; vertical-align: middle; height: 80px; position: relative; }
+    .day-slot { background: #f8f9fa; font-weight: 600; color: #2c3e50; font-size: 14px; width: 120px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .class-cell { cursor: pointer; transition: all 0.3s ease; position: relative; }
+    .class-cell:hover { background: #f0f8ff; transform: scale(1.02); z-index: 10; }
+    .class-info { padding: 8px; height: 100%; display: flex; flex-direction: column; justify-content: center; border-radius: 6px; margin: 2px; }
+    .subject { font-weight: 600; font-size: 13px; margin-bottom: 2px; color: white; }
+    .teacher { font-size: 11px; opacity: 0.9; color: white; }
+    .empty-cell { background: #fafafa; color: #bdc3c7; font-style: italic; font-size: 12px; }
+    .default-color { background: linear-gradient(135deg, #95a5a6, #7f8c8d); }
+    .computer-science { background: linear-gradient(135deg, #34495e, #2c3e50); }
+    .mathematics { background: linear-gradient(135deg, #e74c3c, #c0392b); }
+    .engineering { background: linear-gradient(135deg, #f39c12, #e67e22); }
+    .systems { background: linear-gradient(135deg, #3498db, #2980b9); }
+    .lab { background: linear-gradient(135deg, #1abc9c, #16a085); }
+    .general { background: linear-gradient(135deg, #9b59b6, #8e44ad); }
+    .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(0,0,0,0.5); backdrop-filter: blur(5px); }
+    .modal-content { background-color: white; margin: 10% auto; padding: 30px; border-radius: 15px; width: 90%; max-width: 500px; box-shadow: 0 20px 40px rgba(0,0,0,0.2); animation: modalSlideIn 0.3s ease; }
+    @keyframes modalSlideIn { from { transform: translateY(-50px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+    .close { color: #aaa; float: right; font-size: 28px; font-weight: bold; cursor: pointer; line-height: 1; }
+    .close:hover { color: #e74c3c; }
+    .modal h2 { color: #2c3e50; margin-bottom: 20px; font-size: 1.5rem; }
+    .modal-info { display: grid; gap: 15px; }
+    .info-item { display: flex; justify-content: space-between; padding: 10px; background: #f8f9fa; border-radius: 8px; }
+    .info-label { font-weight: 600; color: #2c3e50; }
+    .info-value { color: #7f8c8d; }
+    .legend { margin-top: 20px; padding: 20px; background: #f8f9fa; border-radius: 10px; }
+    .legend h3 { margin-bottom: 15px; color: #2c3e50; font-size: 1.1rem; }
+    .legend-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    .legend-item { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+    .legend-color { width: 20px; height: 20px; border-radius: 4px; }
+
+    @media print {
+      .controls button, .current-time, .legend, .modal {
+          display: none !important;
+      }
+      body { background: none !important; padding: 0 !important; }
+      .container { box-shadow: none !important; width: 100% !important; max-width: 100% !important; border-radius: 0 !important; }
+      .timetable-wrapper { padding: 0 !important; overflow: visible !important; }
+      .header {
+          background: none !important;
+          color: black !important;
+          padding: 20px 0 !important;
+      }
+      .controls {
+          display: block !important;
+          background: none !important;
+          border: none !important;
+          padding: 0 !important;
+          margin-bottom: 20px !important;
+      }
+      #current-section-name {
+          display: block !important;
+          text-align: center !important;
+          font-size: 1.5rem !important;
+      }
+      * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+      .timetable th { background: #dddddd !important; color: black !important; }
+      .timetable, .timetable th, .timetable td, .class-info { border: 1px solid black !important; }
+      .class-info { background: white !important; }
+      .subject, .teacher { color: black !important; opacity: 1 !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>Academic Timetable</h1>
+      <p>Department of Computer Science</p>
+    </div>
+
+    <div class="controls">
+      <div class="section-switcher" id="section-controls" style="display:none;">
+        <button id="prev-section-btn">&larr; Previous</button>
+        <h2 id="current-section-name"></h2>
+        <button id="next-section-btn">Next &rarr;</button>
+      </div>
+      <button id="print-btn">🖨️ Print Timetable</button>
+      <div class="current-time" id="currentTime"></div>
+    </div>
+
+    <div class="timetable-wrapper">
+      <div id="status-message"></div>
+      <table class="timetable" id="timetable" style="display:none;">
+        <thead>
+          <tr>
+            <th>Day</th>
+            <th>Period 1</th><th>Period 2</th><th>Period 3</th><th>Period 4</th>
+            <th>Period 5</th><th>Period 6</th><th>Period 7</th><th>Period 8</th>
+          </tr>
+        </thead>
+        <tbody id="timetableBody"></tbody>
+      </table>
+    </div>
+
+    <div class="legend" id="legend" style="display:none;">
+      <h3>Subject Legend</h3>
+      <div class="legend-items" id="legend-items"></div>
+    </div>
+  </div>
+
+  <div id="classModal" class="modal">
+    <div class="modal-content">
+      <span class="close">&times;</span>
+      <h2 id="modalTitle">Class Details</h2>
+      <div class="modal-info" id="modalInfo"></div>
+    </div>
+  </div>
+
+  <script>
+    // --- CONFIGURATION ---
+    const API_URL = 'http://127.0.0.1:8000/api/timetable/generate-timetable';  // <-- Update to your backend port + route
+
+    const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+    const PERIODS = 8;
+
+    const subjectToClassMap = {
+      "Data Structures": "computer-science",
+      "DS Lab": "lab",
+      "Operating Systems": "systems",
+      "OS Lab": "lab",
+      "Database Systems": "systems",
+      "DBMS Lab": "lab",
+      "Computer Organization": "computer-science",
+      "Discrete Mathematics": "mathematics",
+      "Software Engineering": "engineering",
+      "Numerical Methods": "mathematics",
+      "Probability & Statistics": "mathematics",
+      "Economics for Engineers": "general",
+      "Environmental Science": "general",
+      "Communication Skills": "general",
+      "Computer Graphics": "computer-science",
+      "CG Lab": "lab",
+      "AI Basics": "computer-science",
+      "AI Lab": "lab"
+    };
+
+    // DOM Elements
+    const timetableEl = document.getElementById('timetable');
+    const timetableBody = document.getElementById('timetableBody');
+    const sectionControls = document.getElementById('section-controls');
+    const sectionNameEl = document.getElementById('current-section-name');
+    const prevBtn = document.getElementById('prev-section-btn');
+    const nextBtn = document.getElementById('next-section-btn');
+    const printBtn = document.getElementById('print-btn');
+    const modal = document.getElementById('classModal');
+    const closeBtn = document.querySelector('.close');
+    const statusMessageEl = document.getElementById('status-message');
+    const legendEl = document.getElementById('legend');
+    const legendItemsEl = document.getElementById('legend-items');
+
+    let fullTimetableData = {};
+    let allSections = [];
+    let currentSectionIndex = 0;
+
+    async function initializeApp() {
+      statusMessageEl.innerHTML = `<p>Generating Timetable... This may take up to 2 minutes.</p>`;
+      try {
+        const response = await fetch(API_URL);
+        if (!response.ok) throw new Error('Failed to fetch timetable from the server.');
+        fullTimetableData = await response.json();
+        // Build list of sections from the data
+        const sectionSet = new Set();
+        Object.values(fullTimetableData).forEach(day => day.forEach(cls => sectionSet.add(cls.section)));
+        allSections = Array.from(sectionSet).sort();
+        if (allSections.length > 0) {
+          statusMessageEl.style.display = 'none';
+          timetableEl.style.display = 'table';
+          sectionControls.style.display = 'flex';
+          legendEl.style.display = 'block';
+          updateLegend();
+          renderForCurrentSection();
+          updateCurrentTime();
+          setInterval(updateCurrentTime, 1000);
+        } else {
+          throw new Error('No sections found in the data.');
+        }
+      } catch (error) {
+        statusMessageEl.innerHTML = `<p style="color: #e74c3c;">❌ Error: ${error.message}</p>`;
+      }
+    }
+
+    function renderForCurrentSection() {
+      const currentSection = allSections[currentSectionIndex];
+      sectionNameEl.textContent = currentSection;
+      timetableBody.innerHTML = '';
+      DAYS.forEach(day => {
+        const row = document.createElement('tr');
+        row.innerHTML = `<td class="day-slot">${day}</td>`;
+        const daySchedule = Array(PERIODS).fill(null);
+        if (fullTimetableData[day]) {
+          const classesForDay = fullTimetableData[day].filter(cls => cls.section === currentSection);
+          classesForDay.forEach(cls => {
+            const slotIndex = cls.slot - 1;
+            if (slotIndex >= 0 && slotIndex < PERIODS) {
+              daySchedule[slotIndex] = cls;
+            }
+          });
+        }
+        daySchedule.forEach((classData, index) => {
+          const cell = document.createElement('td');
+          if (classData) {
+            cell.className = 'class-cell';
+            const colorClass = subjectToClassMap[classData.subject] || 'default-color';
+            cell.innerHTML = `<div class="class-info ${colorClass}"><div class="subject">${classData.subject}</div><div class="teacher">${classData.teacher}</div></div>`;
+            cell.addEventListener('click', () => showClassDetails(classData, `Period ${index + 1}`, day));
+          } else {
+            cell.className = 'empty-cell';
+            cell.textContent = '-';
+          }
+          row.appendChild(cell);
+        });
+        timetableBody.appendChild(row);
+      });
+    }
+
+    function updateLegend() {
+      const usedSubjects = new Set();
+      Object.values(fullTimetableData).forEach(day => day.forEach(cls => usedSubjects.add(cls.subject)));
+      legendItemsEl.innerHTML = '';
+      usedSubjects.forEach(subject => {
+        const colorClass = subjectToClassMap[subject] || 'default-color';
+        const legendItem = document.createElement('div');
+        legendItem.className = 'legend-item';
+        legendItem.innerHTML = `<div class="legend-color ${colorClass}"></div><span>${subject}</span>`;
+        legendItemsEl.appendChild(legendItem);
+      });
+    }
+
+    function showClassDetails(classData, period, day) {
+      document.getElementById('modalTitle').textContent = classData.subject;
+      document.getElementById('modalInfo').innerHTML = `
+        <div class="info-item"><span class="info-label">Teacher:</span><span class="info-value">${classData.teacher}</span></div>
+        <div class="info-item"><span class="info-label">Section:</span><span class="info-value">${classData.section}</span></div>
+        <div class="info-item"><span class="info-label">Day:</span><span class="info-value">${day}</span></div>
+        <div class="info-item"><span class="info-label">Period:</span><span class="info-value">${period}</span></div>
+      `;
+      modal.style.display = 'block';
+    }
+
+    function updateCurrentTime() {
+      const timeString = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      document.getElementById('currentTime').textContent = timeString;
+    }
+
+    prevBtn.addEventListener('click', () => {
+      currentSectionIndex = (currentSectionIndex - 1 + allSections.length) % allSections.length;
+      renderForCurrentSection();
+    });
+    nextBtn.addEventListener('click', () => {
+      currentSectionIndex = (currentSectionIndex + 1) % allSections.length;
+      renderForCurrentSection();
+    });
+    printBtn.addEventListener('click', () => { window.print(); });
+    closeBtn.addEventListener('click', () => modal.style.display = 'none');
+    window.addEventListener('click', (event) => {
+      if (event.target === modal) modal.style.display = 'none';
+    });
+
+    document.addEventListener('DOMContentLoaded', initializeApp);
+  </script>
+</body>
+</html>
