@@ -1,14 +1,14 @@
 # services/service_manager.py
 # ----------------------------------
 """
-Service Manager: Orchestrates Scheduler, Fallback, Substitution, and Prediction Engines.
-Runs scheduling, applies fallbacks/substitutions, generates predictions, 
-and provides structured output for API/frontend.
+Service Manager: Orchestrates Scheduler, Fallback, Substitution, Prediction Engines,
+and sends notifications to affected teachers.
 """
 
 from utils.db import get_db
 from utils.logger import get_logger
 from utils.resources import get_teacher_load, get_section_load
+from utils.notifier import send_notification
 
 from services.scheduler_engine import run_scheduler
 from services.prediction_engine import run_prediction
@@ -22,13 +22,13 @@ logger = get_logger(__name__)
 # -----------------------------
 def run_services(target_prediction: str = "load", horizon: int = 1) -> dict:
     """
-    Runs scheduler, applies fallback/substitution logic, 
-    and runs prediction engine.
-    
+    Runs scheduler, applies fallback/substitution logic,
+    runs prediction engine, and notifies teachers.
+
     Args:
         target_prediction (str): target column for prediction engine
         horizon (int): prediction horizon (optional)
-    
+
     Returns:
         dict: structured results with scheduler, substitutions, predictions, and loads
     """
@@ -49,9 +49,20 @@ def run_services(target_prediction: str = "load", horizon: int = 1) -> dict:
             scheduler_output = run_scheduler(db)
             result["scheduler"] = scheduler_output
             logger.info("Scheduler executed successfully.")
+
+            # Notify all teachers about timetable update
+            from models.teacher import Teacher
+            teacher_emails = [teacher.email for teacher in db.query(Teacher).all() if teacher.email]
+            if teacher_emails:
+                send_notification(
+                    message="Your timetable has been updated.",
+                    recipients=teacher_emails
+                )
+
         except Exception as e:
             logger.error(f"Scheduler failed: {e}")
             result["scheduler"] = {"status": "failure", "error": str(e)}
+
             # -----------------------------
             # Run fallback if scheduler fails
             # -----------------------------
@@ -70,6 +81,15 @@ def run_services(target_prediction: str = "load", horizon: int = 1) -> dict:
             substitution_output = apply_substitution(db)
             result["substitution"] = substitution_output
             logger.info("Substitution logic applied successfully.")
+
+            # Notify affected teachers about substitutions
+            affected_teachers = substitution_output.get("affected_teachers", [])
+            if affected_teachers:
+                send_notification(
+                    message="A substitution has been applied in your timetable.",
+                    recipients=affected_teachers
+                )
+
         except Exception as sub_err:
             logger.error(f"Substitution logic failed: {sub_err}")
             result["substitution"] = {"status": "failure", "error": str(sub_err)}
